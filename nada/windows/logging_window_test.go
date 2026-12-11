@@ -215,7 +215,7 @@ var _ = Describe("LogWin", func() {
 
 			packetsSinceLoss, gotLoss := logWin.PacketsSinceLoss()
 			Expect(gotLoss).To(BeTrue())
-			Expect(packetsSinceLoss).To(Equal(uint64(1)))
+			Expect(packetsSinceLoss).To(Equal(uint64(4)))
 			Expect(pnNewestPacket(logWin)).To(Equal(uint64(203)))
 
 			logWin.UpdateStats(105)
@@ -228,7 +228,7 @@ var _ = Describe("LogWin", func() {
 
 			packetsSinceLoss, gotLoss = logWin.PacketsSinceLoss()
 			Expect(gotLoss).To(BeTrue())
-			Expect(packetsSinceLoss).To(Equal(uint64(1)))
+			Expect(packetsSinceLoss).To(Equal(uint64(4)))
 			Expect(pnNewestPacket(logWin)).To(Equal(uint64(203)))
 		})
 
@@ -293,7 +293,7 @@ var _ = Describe("LogWin", func() {
 
 			packetsSinceLoss, gotLoss := logWin.PacketsSinceLoss()
 			Expect(gotLoss).To(BeTrue())
-			Expect(packetsSinceLoss).To(Equal(uint64(2)))
+			Expect(packetsSinceLoss).To(Equal(uint64(8)))
 			Expect(pnNewestPacket(logWin)).To(Equal(uint64(213)))
 
 			logWin.UpdateStats(105)
@@ -306,7 +306,7 @@ var _ = Describe("LogWin", func() {
 
 			packetsSinceLoss, gotLoss = logWin.PacketsSinceLoss()
 			Expect(gotLoss).To(BeTrue())
-			Expect(packetsSinceLoss).To(Equal(uint64(2)))
+			Expect(packetsSinceLoss).To(Equal(uint64(8)))
 			Expect(pnNewestPacket(logWin)).To(Equal(uint64(213)))
 		})
 

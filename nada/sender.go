@@ -11,6 +11,7 @@ type Sender struct {
 	prevRate   uint64 // Previous reference rate based on network congestion
 	xPerv      uint64 // Previous value of aggregate congestion signal
 	lastReport uint64 // in micro sec
+	lastRTT    uint64 // in micro sec
 
 	lossRatio    float64 // estimated packet loss ratio (p_loss)
 	markingRatio float64 // estimated packet ECN marking ratio (p_mark)
@@ -42,18 +43,25 @@ func (s *Sender) PacketDelivered(
 	marked bool,
 ) {
 	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
 	s.logWin.NewMediaPacketRecieved(packetNumber, ackTs, packetSize, marked, false)
 
 	s.logWin.UpdateStats(ackTs)
-
-	s.mtx.Unlock()
 }
 
 // LostPacket registers a lost packet
-func (r *Sender) LostPacket(pn, tsReceived uint64) {
+func (r *Sender) LostPacket(pn, tsReceived uint64, rtt ...time.Duration) {
 	r.mtx.Lock()
-	r.logWin.AddLostPacket(pn, tsReceived)
-	r.mtx.Unlock()
+	defer r.mtx.Unlock()
+
+	rttMicros := r.lastRTT
+	if len(rtt) > 0 {
+		rttMicros = uint64(max(rtt[0], 0).Microseconds())
+	}
+
+	r.logWin.AddLostPacket(pn, tsReceived, rttMicros)
+	r.logWin.UpdateStats(uint64(time.Now().UnixMicro()))
 }
 
 // FeedbackReport calculates the new rate with the feedback from the receiver.
@@ -61,7 +69,10 @@ func (r *Sender) LostPacket(pn, tsReceived uint64) {
 // rtt is the current rtt.
 func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate uint64) {
 	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
 	currTime := uint64(time.Now().UnixMicro())
+	s.logWin.UpdateStats(currTime)
 
 	// default feedback interval
 	delta := s.config.FeedbackDelta
@@ -78,8 +89,6 @@ func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate u
 	markedpackets := s.logWin.MarkedPackets()
 
 	totoalPackets := s.logWin.ArrivedPackets() + lostPackets
-
-	s.mtx.Unlock()
 
 	s.lossRatio = smoothedRatio(*s.config, lostPackets, totoalPackets, s.lossRatio)
 	s.markingRatio = smoothedRatio(*s.config, markedpackets, totoalPackets, s.markingRatio)
@@ -101,6 +110,7 @@ func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate u
 	s.prevRate = newRate
 	s.xPerv = xCurr
 	s.lastReport = currTime
+	s.lastRTT = uint64(max(rtt, 0).Microseconds())
 
 	return newRate
 }

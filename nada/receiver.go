@@ -2,6 +2,7 @@ package nada
 
 import (
 	"math"
+	"sync"
 	"time"
 
 	"github.com/Willi-42/go-nada/nada/windows"
@@ -19,6 +20,7 @@ type Receiver struct {
 	config   *Config
 	logWin   *windows.LogWindow
 	delayWin *windows.DelayWindow // used to filter delay samples
+	mtx      sync.Mutex
 }
 
 func NewReceiver(config Config) Receiver {
@@ -45,6 +47,9 @@ func (r *Receiver) PacketArrived(
 	packetSizeBit uint64,
 	marked bool,
 ) {
+	r.mtx.Lock()
+	defer r.mtx.Unlock()
+
 	// current one-way delay (d_fwd)
 	rawDiff := arrival.Sub(departure).Microseconds()
 
@@ -77,11 +82,8 @@ func (r *Receiver) PacketArrived(
 		r.addNewDelay(updatedDelay)
 	}
 
-	// check for queue build-up
-	queueBuildup := false
-	if r.qDelay >= r.config.QEPS {
-		queueBuildup = true
-	}
+	rawQueueDelay := oneWayDelay - r.baseDelay
+	queueBuildup := rawQueueDelay >= r.config.QEPS
 
 	// update logwin
 	r.logWin.NewMediaPacketRecieved(packetNumber, recvTs, packetSizeBit, marked, queueBuildup)
@@ -105,9 +107,21 @@ func (r *Receiver) addNewDelay(newDelay uint64) {
 // GenerateFeedback for loss detection at sender.
 // On time to send a new feedback report (t_curr - t_last > DELTA).
 func (r *Receiver) GenerateFeedback() (feedback Feedback) {
+	r.mtx.Lock()
+	defer r.mtx.Unlock()
+
+	now := uint64(time.Now().UnixMicro())
+	r.logWin.UpdateStats(now)
+	r.updateRecvRate()
+
 	feedback.RecvRate = r.recvRate
 	feedback.Delay = r.qDelay
 	feedback.QueueBuildup = r.logWin.QueueBuildup()
 
 	return feedback
+}
+
+func (r *Receiver) updateRecvRate() {
+	recvBitsSeconds := r.logWin.ReceivedBits() * 1_000_000
+	r.recvRate = recvBitsSeconds / r.config.LogWin
 }
