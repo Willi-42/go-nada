@@ -117,12 +117,12 @@ func gradualUpdateRate(
 	totalChange := -updateIdeal - updateCurrent
 
 	// clip rate change
-	// maxTotalChange := conf.MaxGradualUpdateFactor * float64(prevRefRate)
+	maxTotalChange := conf.MaxGradualUpdateFactor * float64(prevRefRate)
 
-	// // updatedChange := max(-maxTotalChange, totoalChange)
-	// updatedChange := min(maxTotalChange, totalChange)
+	// updatedChange := max(-maxTotalChange, totoalChange)
+	updatedChange := min(maxTotalChange, totalChange)
 
-	res := float64(prevRefRate) + totalChange
+	res := float64(prevRefRate) + updatedChange
 
 	if res < 0 {
 		res = 0

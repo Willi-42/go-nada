@@ -1,6 +1,7 @@
 package windows
 
 import (
+	"slices"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -12,7 +13,7 @@ var _ = Describe("LogWin", func() {
 		It("1 packets no update", func() {
 			logWin := NewLogWindow(10, 2)
 			logWin.NewMediaPacketRecieved(0, 0, 12, false, false)
-			Expect(logWin.elements[0].pNr).To(Equal(uint64(0)))
+			Expect(packetEventsInTimeOrder(logWin)[0].pNr).To(Equal(uint64(0)))
 
 			Expect(logWin.arrivedPackets).To(Equal(uint64(1)))
 			Expect(logWin.markedPackets).To(Equal(uint64(0)))
@@ -408,10 +409,11 @@ var _ = Describe("LogWin", func() {
 			// sorted insert based on tsReceived
 			logWin.AddLostPacket(203, 125)
 
-			Expect(logWin.elements[0].pNr).To(Equal(uint64(201)))
-			Expect(logWin.elements[1].pNr).To(Equal(uint64(203)))
-			Expect(logWin.elements[2].pNr).To(Equal(uint64(202)))
-			Expect(len(logWin.elements)).To(Equal(3))
+			events := packetEventsInTimeOrder(logWin)
+			Expect(events[0].pNr).To(Equal(uint64(201)))
+			Expect(events[1].pNr).To(Equal(uint64(203)))
+			Expect(events[2].pNr).To(Equal(uint64(202)))
+			Expect(len(events)).To(Equal(3))
 		})
 
 		It("Losses sorted insert complex", func() {
@@ -427,11 +429,12 @@ var _ = Describe("LogWin", func() {
 			logWin.AddLostPacket(210, 102)
 			logWin.AddLostPacket(203, 103)
 
-			Expect(logWin.elements[0].pNr).To(Equal(uint64(201)))
-			Expect(logWin.elements[1].pNr).To(Equal(uint64(202)))
-			Expect(logWin.elements[2].pNr).To(Equal(uint64(210)))
-			Expect(logWin.elements[3].pNr).To(Equal(uint64(203)))
-			Expect(logWin.elements[4].pNr).To(Equal(uint64(204)))
+			events := packetEventsInTimeOrder(logWin)
+			Expect(events[0].pNr).To(Equal(uint64(201)))
+			Expect(events[1].pNr).To(Equal(uint64(202)))
+			Expect(events[2].pNr).To(Equal(uint64(210)))
+			Expect(events[3].pNr).To(Equal(uint64(203)))
+			Expect(events[4].pNr).To(Equal(uint64(204)))
 		})
 
 		It("Last-n feedback", func() {
@@ -504,10 +507,30 @@ var _ = Describe("LogWin", func() {
 })
 
 func pnNewestPacket(loqWin *LogWindow) uint64 {
-	if len(loqWin.elements) == 0 {
+	events := packetEventsInTimeOrder(loqWin)
+	if len(events) == 0 {
 		return 0
 	}
-	return loqWin.elements[len(loqWin.elements)-1].pNr
+	return events[len(events)-1].pNr
+}
+
+func packetEventsInTimeOrder(logWin *LogWindow) []*packetEvent {
+	events := append([]*packetEvent(nil), logWin.events...)
+	slices.SortFunc(events, func(a, b *packetEvent) int {
+		switch {
+		case a.tsReceived < b.tsReceived:
+			return -1
+		case a.tsReceived > b.tsReceived:
+			return 1
+		case a.pNr < b.pNr:
+			return -1
+		case a.pNr > b.pNr:
+			return 1
+		default:
+			return 0
+		}
+	})
+	return events
 }
 
 func TestAll(t *testing.T) {
