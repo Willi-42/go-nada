@@ -2,6 +2,7 @@ package nada
 
 import (
 	"math"
+	"sync"
 	"time"
 
 	"github.com/Willi-42/go-nada/nada/windows"
@@ -16,20 +17,26 @@ type Receiver struct {
 
 	staticOffset uint64
 
-	config   *Config
+	config   *runtimeConfig
 	logWin   *windows.LogWindow
 	delayWin *windows.DelayWindow // used to filter delay samples
+	mtx      sync.Mutex
 }
 
-func NewReceiver(config Config) Receiver {
-	configPopulated := populateConfig(&config)
-	logWinSize := configPopulated.LogWin
+func NewReceiver(config Config) (*Receiver, error) {
+	resolved, err := resolveConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return newReceiver(resolved), nil
+}
 
-	return Receiver{
+func newReceiver(resolved runtimeConfig) *Receiver {
+	return &Receiver{
 		baseDelay:    math.MaxUint64, // set to infinity
-		config:       configPopulated,
-		logWin:       windows.NewLogWindow(logWinSize, 8), // TODO: add to config
-		delayWin:     windows.NewDelayWindow(15),          // TODO: add to config
+		config:       &resolved,
+		logWin:       windows.NewLogWindow(resolved.logWinMicros, resolved.lossIntervalWin),
+		delayWin:     windows.NewDelayWindow(resolved.delayWin),
 		lastArraival: 0,
 	}
 }
@@ -45,6 +52,9 @@ func (r *Receiver) PacketArrived(
 	packetSizeBit uint64,
 	marked bool,
 ) {
+	r.mtx.Lock()
+	defer r.mtx.Unlock()
+
 	// current one-way delay (d_fwd)
 	rawDiff := arrival.Sub(departure).Microseconds()
 
@@ -77,37 +87,46 @@ func (r *Receiver) PacketArrived(
 		r.addNewDelay(updatedDelay)
 	}
 
-	// check for queue build-up
-	queueBuildup := false
-	if r.qDelay >= r.config.QEPS {
-		queueBuildup = true
-	}
+	rawQueueDelay := oneWayDelay - r.baseDelay
+	queueBuildup := rawQueueDelay >= r.config.qepsMicros
 
 	// update logwin
 	r.logWin.NewMediaPacketRecieved(packetNumber, recvTs, packetSizeBit, marked, queueBuildup)
 	r.logWin.UpdateStats(recvTs)
 
-	// update reciving rate
-	// TODO: this might overflow
-	recvBitsSeconds := r.logWin.ReceivedBits() * 1000000 // to convert micro seconds to seconds
+	// This intermediate uint64 product assumes realistic media rates. It
+	// overflows only above approximately 36.9 Tbps with the default 500 ms
+	// observation window.
+	recvBitsSeconds := r.logWin.ReceivedBits() * 1_000_000
 
-	r.recvRate = recvBitsSeconds / r.config.LogWin
+	r.recvRate = recvBitsSeconds / r.config.logWinMicros
 }
 
 func (r *Receiver) addNewDelay(newDelay uint64) {
 	// filter qdelay with min filter
 	r.delayWin.AddSample(newDelay)
-	minDelay := r.delayWin.MinDelay()
-
-	r.qDelay = SmoothDelaySamples(*r.config, minDelay, r.qDelay)
+	r.qDelay = r.delayWin.MinDelay()
 }
 
 // GenerateFeedback for loss detection at sender.
 // On time to send a new feedback report (t_curr - t_last > DELTA).
 func (r *Receiver) GenerateFeedback() (feedback Feedback) {
+	r.mtx.Lock()
+	defer r.mtx.Unlock()
+
+	now := uint64(time.Now().UnixMicro())
+	r.logWin.UpdateStats(now)
+	r.updateRecvRate()
+
 	feedback.RecvRate = r.recvRate
 	feedback.Delay = r.qDelay
 	feedback.QueueBuildup = r.logWin.QueueBuildup()
 
 	return feedback
+}
+
+func (r *Receiver) updateRecvRate() {
+	// Keep the same practical rate limit as PacketArrived.
+	recvBitsSeconds := r.logWin.ReceivedBits() * 1_000_000
+	r.recvRate = recvBitsSeconds / r.config.logWinMicros
 }

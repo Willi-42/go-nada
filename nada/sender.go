@@ -11,24 +11,30 @@ type Sender struct {
 	prevRate   uint64 // Previous reference rate based on network congestion
 	xPerv      uint64 // Previous value of aggregate congestion signal
 	lastReport uint64 // in micro sec
+	lastRTT    uint64 // in micro sec
 
 	lossRatio    float64 // estimated packet loss ratio (p_loss)
 	markingRatio float64 // estimated packet ECN marking ratio (p_mark)
 
 	mtx sync.Mutex
 
-	config *Config
+	config *runtimeConfig
 	logWin *windows.LogWindow
 }
 
-func NewSender(config Config) Sender {
-	configPopulated := populateConfig(&config)
-	logWinSize := configPopulated.LogWin
+func NewSender(config Config) (*Sender, error) {
+	resolved, err := resolveConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return newSender(resolved), nil
+}
 
-	return Sender{
-		prevRate: configPopulated.StartRate,
-		config:   configPopulated,
-		logWin:   windows.NewLogWindow(logWinSize, 8), // TODO: add to config
+func newSender(resolved runtimeConfig) *Sender {
+	return &Sender{
+		prevRate: resolved.StartRate,
+		config:   &resolved,
+		logWin:   windows.NewLogWindow(resolved.logWinMicros, resolved.lossIntervalWin),
 	}
 }
 
@@ -42,18 +48,25 @@ func (s *Sender) PacketDelivered(
 	marked bool,
 ) {
 	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
 	s.logWin.NewMediaPacketRecieved(packetNumber, ackTs, packetSize, marked, false)
 
 	s.logWin.UpdateStats(ackTs)
-
-	s.mtx.Unlock()
 }
 
 // LostPacket registers a lost packet
-func (r *Sender) LostPacket(pn, tsReceived uint64) {
+func (r *Sender) LostPacket(pn, tsReceived uint64, rtt ...time.Duration) {
 	r.mtx.Lock()
-	r.logWin.AddLostPacket(pn, tsReceived)
-	r.mtx.Unlock()
+	defer r.mtx.Unlock()
+
+	rttMicros := r.lastRTT
+	if len(rtt) > 0 {
+		rttMicros = uint64(max(rtt[0], 0).Microseconds())
+	}
+
+	r.logWin.AddLostPacket(pn, tsReceived, rttMicros)
+	r.logWin.UpdateStats(uint64(time.Now().UnixMicro()))
 }
 
 // FeedbackReport calculates the new rate with the feedback from the receiver.
@@ -61,14 +74,17 @@ func (r *Sender) LostPacket(pn, tsReceived uint64) {
 // rtt is the current rtt.
 func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate uint64) {
 	s.mtx.Lock()
+	defer s.mtx.Unlock()
+
 	currTime := uint64(time.Now().UnixMicro())
+	s.logWin.UpdateStats(currTime)
 
 	// default feedback interval
-	delta := s.config.FeedbackDelta
+	deltaMicros := s.config.feedbackDeltaMicros
 
 	// skip for first feedback
 	if s.lastReport != 0 {
-		delta = currTime - s.lastReport
+		deltaMicros = currTime - s.lastReport
 	}
 
 	// update congestion values
@@ -79,19 +95,18 @@ func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate u
 
 	totoalPackets := s.logWin.ArrivedPackets() + lostPackets
 
-	s.mtx.Unlock()
-
 	s.lossRatio = smoothedRatio(*s.config, lostPackets, totoalPackets, s.lossRatio)
 	s.markingRatio = smoothedRatio(*s.config, markedpackets, totoalPackets, s.markingRatio)
 
 	xCurr := aggregateCng(*s.config, updatedDelay, s.markingRatio, s.lossRatio)
 
 	// calc new rate
+	rttMicros := uint64(max(rtt, 0).Microseconds())
 	if lostPackets == 0 && !feedback.QueueBuildup {
 		// RampUp
-		newRate = rampUpRate(*s.config, uint64(rtt.Microseconds()), s.prevRate, feedback.RecvRate)
+		newRate = rampUpRate(*s.config, rttMicros, s.prevRate, feedback.RecvRate)
 	} else {
-		newRate = gradualUpdateRate(*s.config, s.prevRate, xCurr, s.xPerv, delta)
+		newRate = gradualUpdateRate(*s.config, s.prevRate, xCurr, s.xPerv, deltaMicros)
 	}
 
 	// clip rate within minimum rate and maximum rate
@@ -101,6 +116,7 @@ func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate u
 	s.prevRate = newRate
 	s.xPerv = xCurr
 	s.lastReport = currTime
+	s.lastRTT = rttMicros
 
 	return newRate
 }

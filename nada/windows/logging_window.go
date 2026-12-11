@@ -1,5 +1,7 @@
 package windows
 
+import "container/heap"
+
 type packetEvent struct {
 	lost         bool
 	marked       bool
@@ -9,11 +11,42 @@ type packetEvent struct {
 	pNr          uint64
 }
 
+type packetEventHeap []*packetEvent
+
+func (h packetEventHeap) Len() int {
+	return len(h)
+}
+
+func (h packetEventHeap) Less(i, j int) bool {
+	if h[i].tsReceived == h[j].tsReceived {
+		return h[i].pNr < h[j].pNr
+	}
+	return h[i].tsReceived < h[j].tsReceived
+}
+
+func (h packetEventHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+}
+
+func (h *packetEventHeap) Push(value any) {
+	*h = append(*h, value.(*packetEvent))
+}
+
+func (h *packetEventHeap) Pop() any {
+	old := *h
+	last := len(old) - 1
+	event := old[last]
+	old[last] = nil
+	*h = old[:last]
+	return event
+}
+
 // LogWindow is a logging window
 type LogWindow struct {
-	elements   []packetEvent // all events of current window
-	windowSize uint64        // size of the logging window in mirco seconds
-	lossInts   *lossInterval // for the avg loss interval calculation
+	eventsBySequence map[uint64]*packetEvent
+	events           packetEventHeap
+	windowSize       uint64        // size of the logging window in microseconds
+	lossInts         *lossInterval // for the avg loss interval calculation
 
 	// stats of current window
 	arrivedPackets  uint64
@@ -27,9 +60,10 @@ type LogWindow struct {
 // Size has to be in micro seconds!
 func NewLogWindow(sizeInMicroS uint64, lossIntervalSize int) *LogWindow {
 	return &LogWindow{
-		elements:   make([]packetEvent, 0),
-		windowSize: sizeInMicroS,
-		lossInts:   newLossIntervall(lossIntervalSize),
+		eventsBySequence: make(map[uint64]*packetEvent),
+		events:           make(packetEventHeap, 0),
+		windowSize:       sizeInMicroS,
+		lossInts:         newLossIntervall(lossIntervalSize),
 	}
 }
 
@@ -64,8 +98,12 @@ func (l *LogWindow) AvgLossInterval() float64 {
 
 // AddLostPacket to register a loss if detected by app.
 // For loss detection at sender side
-func (l *LogWindow) AddLostPacket(pNr, tsReceived uint64) {
-	l.addLossEvent(pNr, tsReceived)
+func (l *LogWindow) AddLostPacket(pNr, tsReceived uint64, rtt ...uint64) {
+	var rttMicros uint64
+	if len(rtt) > 0 {
+		rttMicros = rtt[0]
+	}
+	l.addLossEvent(pNr, tsReceived, rttMicros)
 }
 
 func (l *LogWindow) NewMediaPacketRecieved(
@@ -99,35 +137,28 @@ func (l *LogWindow) UpdateStats(currentTime uint64) {
 	}
 
 	threashold := currentTime - l.windowSize
-	discardIndex := 0
+	for len(l.events) > 0 && l.events[0].tsReceived <= threashold {
+		event := heap.Pop(&l.events).(*packetEvent)
+		delete(l.eventsBySequence, event.pNr)
 
-	for _, event := range l.elements {
-		if event.tsReceived <= threashold {
-			discardIndex++
-
-			if event.lost {
-				l.lostPackets -= 1
-				continue
-			}
-
-			if event.marked {
-				l.markedPackets--
-			}
-
-			if event.queueBuildup {
-				l.queueBuildupCnt--
-			}
-
-			l.arrivedPackets--
-			l.receivedBits -= event.size
+		if event.lost {
+			l.lostPackets--
+			continue
 		}
-	}
 
-	// drop old elements
-	l.elements = l.elements[discardIndex:]
+		if event.marked {
+			l.markedPackets--
+		}
+		if event.queueBuildup {
+			l.queueBuildupCnt--
+		}
+
+		l.arrivedPackets--
+		l.receivedBits -= event.size
+	}
 }
 
-func (l *LogWindow) addLossEvent(lastPnInLossRange, ts uint64) {
+func (l *LogWindow) addLossEvent(lastPnInLossRange, ts, rtt uint64) {
 	lossEvent := packetEvent{
 		lost:       true,
 		tsReceived: ts,
@@ -135,18 +166,18 @@ func (l *LogWindow) addLossEvent(lastPnInLossRange, ts uint64) {
 		pNr:        lastPnInLossRange,
 	}
 
-	ok := l.sortedInsertPacketEvent(lossEvent)
+	ok := l.insertPacketEvent(lossEvent)
 	if !ok {
-		// duplicated loss event; nothing todo
+		// duplicated loss event; nothing to do
 		return
 	}
 
 	l.lostPackets += 1
-	l.lossInts.addLoss()
+	l.lossInts.addLoss(lastPnInLossRange, ts, rtt)
 }
 
 func (l *LogWindow) addPacketEvent(pNr, tsReceived, size uint64, marked bool, queueBuildup bool) (ok bool) {
-	ok = l.sortedInsertPacketEvent(packetEvent{
+	ok = l.insertPacketEvent(packetEvent{
 		lost:         false,
 		marked:       marked,
 		size:         size,
@@ -158,32 +189,18 @@ func (l *LogWindow) addPacketEvent(pNr, tsReceived, size uint64, marked bool, qu
 		return false
 	}
 
-	l.lossInts.addPacket()
+	l.lossInts.addPacket(pNr)
 
 	return true
 }
 
-// sortedInsertPacketEvent inserts a packet event in sorted order based on tsReceived.
-// Does not insert duplicated packets if they have the same received timestamp.
-func (l *LogWindow) sortedInsertPacketEvent(newEvent packetEvent) (ok bool) {
-	inserted := false
-	for i, currEvent := range l.elements {
-		if currEvent.pNr == newEvent.pNr {
-			// packet duplicated; do not instert
-			return false
-		}
-
-		if currEvent.tsReceived > newEvent.tsReceived {
-			// Insert before first event that happend after newEvent
-			l.elements = append(l.elements[:i], append([]packetEvent{newEvent}, l.elements[i:]...)...)
-			inserted = true
-			break
-		}
-	}
-	if !inserted {
-		// If no later event found, append at the end
-		l.elements = append(l.elements, newEvent)
+func (l *LogWindow) insertPacketEvent(newEvent packetEvent) bool {
+	if _, exists := l.eventsBySequence[newEvent.pNr]; exists {
+		return false
 	}
 
+	event := &newEvent
+	l.eventsBySequence[event.pNr] = event
+	heap.Push(&l.events, event)
 	return true
 }
