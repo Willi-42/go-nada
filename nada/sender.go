@@ -24,7 +24,7 @@ type Sender struct {
 
 func NewSender(config Config) Sender {
 	configPopulated := populateConfig(&config)
-	logWinSize := configPopulated.LogWin
+	logWinSize := durationMicroseconds(configPopulated.LogWin)
 
 	return Sender{
 		prevRate: configPopulated.StartRate,
@@ -79,7 +79,7 @@ func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate u
 
 	// skip for first feedback
 	if s.lastReport != 0 {
-		delta = currTime - s.lastReport
+		delta = time.Duration(currTime-s.lastReport) * time.Microsecond
 	}
 
 	// update congestion values
@@ -98,7 +98,7 @@ func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate u
 	// calc new rate
 	if lostPackets == 0 && !feedback.QueueBuildup {
 		// RampUp
-		newRate = rampUpRate(*s.config, uint64(rtt.Microseconds()), s.prevRate, feedback.RecvRate)
+		newRate = rampUpRate(*s.config, rtt, s.prevRate, feedback.RecvRate)
 	} else {
 		newRate = gradualUpdateRate(*s.config, s.prevRate, xCurr, s.xPerv, delta)
 	}

@@ -25,7 +25,7 @@ type Receiver struct {
 
 func NewReceiver(config Config) Receiver {
 	configPopulated := populateConfig(&config)
-	logWinSize := configPopulated.LogWin
+	logWinSize := durationMicroseconds(configPopulated.LogWin)
 
 	return Receiver{
 		baseDelay:    math.MaxUint64, // set to infinity
@@ -83,7 +83,7 @@ func (r *Receiver) PacketArrived(
 	}
 
 	rawQueueDelay := oneWayDelay - r.baseDelay
-	queueBuildup := rawQueueDelay >= r.config.QEPS
+	queueBuildup := rawQueueDelay >= durationMicroseconds(r.config.QEPS)
 
 	// update logwin
 	r.logWin.NewMediaPacketRecieved(packetNumber, recvTs, packetSizeBit, marked, queueBuildup)
@@ -93,7 +93,7 @@ func (r *Receiver) PacketArrived(
 	// TODO: this might overflow
 	recvBitsSeconds := r.logWin.ReceivedBits() * 1000000 // to convert micro seconds to seconds
 
-	r.recvRate = recvBitsSeconds / r.config.LogWin
+	r.recvRate = recvBitsSeconds / durationMicroseconds(r.config.LogWin)
 }
 
 func (r *Receiver) addNewDelay(newDelay uint64) {
@@ -123,5 +123,5 @@ func (r *Receiver) GenerateFeedback() (feedback Feedback) {
 
 func (r *Receiver) updateRecvRate() {
 	recvBitsSeconds := r.logWin.ReceivedBits() * 1_000_000
-	r.recvRate = recvBitsSeconds / r.config.LogWin
+	r.recvRate = recvBitsSeconds / durationMicroseconds(r.config.LogWin)
 }
