@@ -64,8 +64,12 @@ func (l *LogWindow) AvgLossInterval() float64 {
 
 // AddLostPacket to register a loss if detected by app.
 // For loss detection at sender side
-func (l *LogWindow) AddLostPacket(pNr, tsReceived uint64) {
-	l.addLossEvent(pNr, tsReceived)
+func (l *LogWindow) AddLostPacket(pNr, tsReceived uint64, rtt ...uint64) {
+	var rttMicros uint64
+	if len(rtt) > 0 {
+		rttMicros = rtt[0]
+	}
+	l.addLossEvent(pNr, tsReceived, rttMicros)
 }
 
 func (l *LogWindow) NewMediaPacketRecieved(
@@ -127,7 +131,7 @@ func (l *LogWindow) UpdateStats(currentTime uint64) {
 	l.elements = l.elements[discardIndex:]
 }
 
-func (l *LogWindow) addLossEvent(lastPnInLossRange, ts uint64) {
+func (l *LogWindow) addLossEvent(lastPnInLossRange, ts, rtt uint64) {
 	lossEvent := packetEvent{
 		lost:       true,
 		tsReceived: ts,
@@ -142,7 +146,7 @@ func (l *LogWindow) addLossEvent(lastPnInLossRange, ts uint64) {
 	}
 
 	l.lostPackets += 1
-	l.lossInts.addLoss()
+	l.lossInts.addLoss(lastPnInLossRange, ts, rtt)
 }
 
 func (l *LogWindow) addPacketEvent(pNr, tsReceived, size uint64, marked bool, queueBuildup bool) (ok bool) {
@@ -158,7 +162,7 @@ func (l *LogWindow) addPacketEvent(pNr, tsReceived, size uint64, marked bool, qu
 		return false
 	}
 
-	l.lossInts.addPacket()
+	l.lossInts.addPacket(pNr)
 
 	return true
 }

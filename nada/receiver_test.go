@@ -1,6 +1,8 @@
 package nada
 
 import (
+	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +57,77 @@ var _ = Describe("Loss Intervall", func() {
 			}
 
 			Expect(receiver.delayWin.MinDelay()).To(Equal(uint64(30_000))) // check if 30ms is in delay window -> qdelay was updated despite the out-of-order packet was skipped
+		})
+
+		Context("RFC behavior", func() {
+			It("uses raw delay samples for queue buildup", func() {
+				receiver := NewReceiver(Config{QEPS: 10})
+				receiver.baseDelay = 10_000
+
+				now := time.Now()
+				receiver.PacketArrived(1, now, now.Add(10*time.Millisecond), 1_000, false)
+				receiver.PacketArrived(2, now, now.Add(30*time.Millisecond), 1_000, false)
+
+				Expect(receiver.qDelay).To(BeZero())
+				Expect(receiver.logWin.QueueBuildup()).To(BeTrue())
+			})
+
+			It("expires receiver statistics when feedback is generated", func() {
+				receiver := NewReceiver(Config{LogWin: 100})
+				receiver.PacketArrived(
+					1,
+					time.Now().Add(-time.Second),
+					time.Now().Add(-time.Second+time.Millisecond),
+					1_000,
+					false,
+				)
+
+				feedback := receiver.GenerateFeedback()
+				Expect(feedback.RecvRate).To(BeZero())
+				Expect(feedback.QueueBuildup).To(BeFalse())
+			})
+
+			It("does not create NaN ratios for an empty interval", func() {
+				ratio := smoothedRatio(*populateConfig(&Config{}), 0, 0, 0.25)
+				Expect(ratio).To(Equal(0.25))
+				Expect(math.IsNaN(ratio)).To(BeFalse())
+			})
+
+			It("expires sender statistics when loss is registered or feedback is generated", func() {
+				sender := NewSender(Config{LogWin: 100})
+				old := uint64(time.Now().Add(-time.Second).UnixMicro())
+
+				sender.PacketDelivered(1, old, 1_000, false)
+				sender.FeedbackReport(Feedback{}, 20*time.Millisecond)
+				Expect(sender.logWin.ArrivedPackets()).To(BeZero())
+
+				sender.LostPacket(2, old, 20*time.Millisecond)
+				Expect(sender.logWin.LostPackets()).To(BeZero())
+			})
+
+			It("serializes concurrent sender and receiver updates", func() {
+				receiver := NewReceiver(Config{})
+				sender := NewSender(Config{})
+				now := time.Now()
+
+				var wg sync.WaitGroup
+				for i := 0; i < 20; i++ {
+					wg.Add(2)
+					go func(i int) {
+						defer wg.Done()
+						arrival := now.Add(time.Duration(i) * time.Millisecond)
+						receiver.PacketArrived(uint64(i+1), arrival.Add(-10*time.Millisecond), arrival, 1_000, false)
+					}(i)
+					go func(i int) {
+						defer wg.Done()
+						sender.PacketDelivered(uint64(i+1), uint64(now.Add(time.Duration(i)*time.Millisecond).UnixMicro()), 1_000, false)
+						sender.FeedbackReport(receiver.GenerateFeedback(), 20*time.Millisecond)
+					}(i)
+				}
+				wg.Wait()
+
+				Expect(receiver.GenerateFeedback().RecvRate).To(BeNumerically(">=", 0))
+			})
 		})
 	})
 })

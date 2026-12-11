@@ -1,15 +1,22 @@
 package windows
 
-// Loss interval calculation based on https://www.rfc-editor.org/rfc/rfc5348#section-5.4
-// However this start a new loss interval with every loss.
-// TODO: should this be changed to TRFC (rfc5348) style loss interval (based on RTTs)
+// Loss interval calculation based on https://www.rfc-editor.org/rfc/rfc5348#section-5.4.
 type lossInterval struct {
-	intervals []uint64
-	maxsize   int
-	weigts    []float64 // for avg calc
+	intervals        []uint64
+	maxsize          int
+	weigts           []float64
+	currentLossSeq   uint64
+	currentLossTs    uint64
+	lastLossSeq      uint64
+	highestSeq       uint64
+	packetsSinceLast uint64
 }
 
 func newLossIntervall(maxsize int) *lossInterval {
+	if maxsize < 1 {
+		maxsize = 1
+	}
+
 	weigts := make([]float64, maxsize)
 
 	for i := range weigts {
@@ -20,10 +27,9 @@ func newLossIntervall(maxsize int) *lossInterval {
 		weigts[i] = 2 * float64(maxsize-i) / float64(maxsize+2)
 	}
 
-	// maxSize is the size of the interval
-	// We keep an additonal interval so the avg calc can decide to use newest
-	// interfall one or not
-	maxsize += 1
+	// Keep one additional interval to decide whether the current interval
+	// should participate in the weighted average.
+	maxsize++
 
 	return &lossInterval{
 		intervals: make([]uint64, 0),
@@ -32,25 +38,67 @@ func newLossIntervall(maxsize int) *lossInterval {
 	}
 }
 
-// addLoss creates new loss interval
-func (l *lossInterval) addLoss() {
-
-	l.intervals = append([]uint64{1}, l.intervals...)
-
-	// drop oldest interval
-	if len(l.intervals) >= l.maxsize {
-		l.intervals = l.intervals[:l.maxsize-1]
+// addLoss starts a new loss interval unless the loss belongs to the current
+// loss event, as determined by RTT.
+func (l *lossInterval) addLoss(seq, ts, rtt uint64) {
+	if seq <= l.highestSeq {
+		l.packetsSinceLast = l.highestSeq - seq
+	} else {
+		l.packetsSinceLast = 0
 	}
+
+	if len(l.intervals) != 0 && l.sameLossEvent(seq, ts, rtt) {
+		if seq > l.lastLossSeq {
+			l.lastLossSeq = seq
+		}
+		l.includeSequence(seq)
+		return
+	}
+
+	if len(l.intervals) != 0 && seq > l.currentLossSeq {
+		l.intervals[0] = seq - l.currentLossSeq
+	}
+
+	currentInterval := uint64(1)
+	if l.highestSeq >= seq {
+		currentInterval = l.highestSeq - seq + 1
+	}
+	l.intervals = append([]uint64{currentInterval}, l.intervals...)
+	if len(l.intervals) > l.maxsize {
+		l.intervals = l.intervals[:l.maxsize]
+	}
+
+	l.currentLossSeq = seq
+	l.currentLossTs = ts
+	l.lastLossSeq = seq
+	l.highestSeq = max(l.highestSeq, seq)
 }
 
-// addPacket adds packet to current loss interval
-func (l *lossInterval) addPacket() {
-	// no loss yet, first loss will start the first interval
+func (l *lossInterval) sameLossEvent(seq, ts, rtt uint64) bool {
+	if rtt == 0 {
+		// Without an RTT sample, only consecutive losses can be grouped
+		// reliably.
+		return seq == l.lastLossSeq+1
+	}
+
+	if ts < l.currentLossTs || l.currentLossTs > ^uint64(0)-rtt {
+		return false
+	}
+
+	return ts <= l.currentLossTs+rtt
+}
+
+// addPacket advances the packet-counted current loss interval.
+func (l *lossInterval) addPacket(seq uint64) {
+	l.highestSeq = max(l.highestSeq, seq)
 	if len(l.intervals) == 0 {
 		return
 	}
 
-	l.intervals[0]++
+	l.includeSequence(seq)
+	if seq > l.lastLossSeq {
+		l.packetsSinceLast = seq - l.lastLossSeq
+	}
 }
 
 // currentInt returns the current interval.
@@ -59,39 +107,40 @@ func (l *lossInterval) currentInt() (uint64 /* first interval */, bool /* loss o
 		return 0, false
 	}
 
-	packetsSinceLoss := l.intervals[0] - 1 // do not count lost packet
-
-	return packetsSinceLoss, true
+	return l.packetsSinceLast, true
 }
 
-// Measured average loss interval in packet count
+func (l *lossInterval) includeSequence(seq uint64) {
+	l.highestSeq = max(l.highestSeq, seq)
+	l.intervals[0] = l.highestSeq - l.currentLossSeq + 1
+}
+
+// Measured average loss interval in packet count.
 func (l *lossInterval) avgLossInt() float64 {
-	i_tot0 := float64(0)
-	i_tot1 := float64(0)
-	w_tot := float64(0)
-
 	size := len(l.intervals)
-
 	if size == 0 {
 		return 0
 	}
 
-	// edge case: only one loss event
 	if size == 1 {
-		return 1 / float64(l.intervals[0])
+		return float64(l.intervals[0])
 	}
 
-	// default case
-	for i := 0; i < size-1; i++ {
-		i_tot0 += float64(l.intervals[i]) * l.weigts[i]
-		w_tot += l.weigts[i]
+	intervalCount := len(l.weigts)
+	iTot0 := float64(0)
+	iTot1 := float64(0)
+	wTot := float64(0)
+
+	limit0 := min(size-1, intervalCount)
+	for i := 0; i < limit0; i++ {
+		iTot0 += float64(l.intervals[i]) * l.weigts[i]
+		wTot += l.weigts[i]
 	}
 
-	for i := 1; i < size; i++ {
-		i_tot1 += float64(l.intervals[i]) * l.weigts[i-1]
+	limit1 := min(size, intervalCount+1)
+	for i := 1; i < limit1; i++ {
+		iTot1 += float64(l.intervals[i]) * l.weigts[i-1]
 	}
-	i_tot := max(i_tot0, i_tot1)
-	i_mean := i_tot / w_tot
 
-	return i_mean
+	return max(iTot0, iTot1) / wTot
 }

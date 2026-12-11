@@ -8,6 +8,10 @@ import (
 
 // smoothedRatio calculates the smoothed loss/marking ratio
 func smoothedRatio(conf Config, currentCnt uint64, totoalCnt uint64, prevRatio float64) float64 {
+	if totoalCnt == 0 {
+		return prevRatio
+	}
+
 	currRatio := float64(currentCnt) / float64(totoalCnt)
 	return conf.ALPHA*currRatio + (1-conf.ALPHA)*prevRatio
 }
@@ -113,12 +117,12 @@ func gradualUpdateRate(
 	totalChange := -updateIdeal - updateCurrent
 
 	// clip rate change
-	maxTotalChange := conf.MaxGradualUpdateFactor * float64(prevRefRate)
+	// maxTotalChange := conf.MaxGradualUpdateFactor * float64(prevRefRate)
 
-	// updatedChange := max(-maxTotalChange, totoalChange)
-	updatedChange := min(maxTotalChange, totalChange)
+	// // updatedChange := max(-maxTotalChange, totoalChange)
+	// updatedChange := min(maxTotalChange, totalChange)
 
-	res := float64(prevRefRate) + updatedChange
+	res := float64(prevRefRate) + totalChange
 
 	if res < 0 {
 		res = 0
