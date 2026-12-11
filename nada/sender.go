@@ -22,10 +22,16 @@ type Sender struct {
 	logWin *windows.LogWindow
 }
 
-func NewSender(config Config) Sender {
-	resolved := resolveConfig(config)
+func NewSender(config Config) (*Sender, error) {
+	resolved, err := resolveConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return newSender(resolved), nil
+}
 
-	return Sender{
+func newSender(resolved runtimeConfig) *Sender {
+	return &Sender{
 		prevRate: resolved.StartRate,
 		config:   &resolved,
 		logWin:   windows.NewLogWindow(resolved.logWinMicros, resolved.lossIntervalWin),

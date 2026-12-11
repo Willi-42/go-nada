@@ -59,16 +59,6 @@ func wrapQDelay(conf runtimeConfig, qDelay uint64, logWin *windows.LogWindow) ui
 	return updatedDelay
 }
 
-func smoothDelaySamples(conf runtimeConfig, newDelay, oldDelay uint64) uint64 {
-	// exponential moving average
-	if conf.SmoothDelaySamples {
-		beta := 0.9
-		return uint64((1-beta)*float64(newDelay) + beta*float64(oldDelay))
-	} else {
-		return newDelay
-	}
-}
-
 // rampUpRate calculates the reference rate in rampUp mode
 func rampUpRate(
 	config runtimeConfig,

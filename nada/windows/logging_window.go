@@ -168,7 +168,7 @@ func (l *LogWindow) addLossEvent(lastPnInLossRange, ts, rtt uint64) {
 
 	ok := l.insertPacketEvent(lossEvent)
 	if !ok {
-		// duplicated loss event; nothing todo
+		// duplicated loss event; nothing to do
 		return
 	}
 
