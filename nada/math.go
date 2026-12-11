@@ -2,13 +2,12 @@ package nada
 
 import (
 	"math"
-	"time"
 
 	"github.com/Willi-42/go-nada/nada/windows"
 )
 
 // smoothedRatio calculates the smoothed loss/marking ratio
-func smoothedRatio(conf Config, currentCnt uint64, totoalCnt uint64, prevRatio float64) float64 {
+func smoothedRatio(conf runtimeConfig, currentCnt uint64, totoalCnt uint64, prevRatio float64) float64 {
 	if totoalCnt == 0 {
 		return prevRatio
 	}
@@ -18,9 +17,9 @@ func smoothedRatio(conf Config, currentCnt uint64, totoalCnt uint64, prevRatio f
 }
 
 // aggregateCng calculates the aggregated congestion signal (x_curr)
-func aggregateCng(conf Config, d_tilde uint64, p_mark, p_loss float64) uint64 {
-	dmark := float64(durationMicroseconds(conf.DMARK)) * math.Pow(p_mark/conf.PMRREF, 2)
-	dloss := float64(durationMicroseconds(conf.DLOSS)) * math.Pow(p_loss/conf.PLRREF, 2)
+func aggregateCng(conf runtimeConfig, d_tilde uint64, p_mark, p_loss float64) uint64 {
+	dmark := float64(conf.dmarkMicros) * math.Pow(p_mark/conf.PMRREF, 2)
+	dloss := float64(conf.dlossMicros) * math.Pow(p_loss/conf.PLRREF, 2)
 
 	// max penalty caused by losses/marks
 	dloss = min(dloss, 100000)
@@ -30,13 +29,12 @@ func aggregateCng(conf Config, d_tilde uint64, p_mark, p_loss float64) uint64 {
 }
 
 // nonLinWrappingQDelay calculates the non linear wrapping (d_tilde) of the queueing delay (d_queue)
-func nonLinWrappingQDelay(conf Config, qDelay uint64) uint64 {
-	qth := durationMicroseconds(conf.QTH)
-	exponent := -conf.LAMBDA * (float64(qDelay-qth) / float64(qth))
-	return uint64(float64(qth) * math.Exp(exponent))
+func nonLinWrappingQDelay(conf runtimeConfig, qDelay uint64) uint64 {
+	exponent := -conf.LAMBDA * (float64(qDelay-conf.qthMicros) / float64(conf.qthMicros))
+	return uint64(float64(conf.qthMicros) * math.Exp(exponent))
 }
 
-func wrapQDelay(conf Config, qDelay uint64, logWin *windows.LogWindow) uint64 {
+func wrapQDelay(conf runtimeConfig, qDelay uint64, logWin *windows.LogWindow) uint64 {
 	updatedDelay := qDelay
 
 	if conf.DeactivateQDelayWrapping {
@@ -54,14 +52,14 @@ func wrapQDelay(conf Config, qDelay uint64, logWin *windows.LogWindow) uint64 {
 
 	packetsSinceLoss, gotLoss := logWin.PacketsSinceLoss()
 
-	if gotLoss && packetsSinceLoss <= lossExpirationWindow && qDelay >= durationMicroseconds(conf.QTH) {
+	if gotLoss && packetsSinceLoss <= lossExpirationWindow && qDelay >= conf.qthMicros {
 		updatedDelay = nonLinWrappingQDelay(conf, qDelay)
 	}
 
 	return updatedDelay
 }
 
-func SmoothDelaySamples(conf Config, newDelay, oldDelay uint64) uint64 {
+func smoothDelaySamples(conf runtimeConfig, newDelay, oldDelay uint64) uint64 {
 	// exponential moving average
 	if conf.SmoothDelaySamples {
 		beta := 0.9
@@ -73,14 +71,12 @@ func SmoothDelaySamples(conf Config, newDelay, oldDelay uint64) uint64 {
 
 // rampUpRate calculates the reference rate in rampUp mode
 func rampUpRate(
-	config Config,
-	rtt time.Duration,
+	config runtimeConfig,
+	rttMicros uint64,
 	prevRefRate uint64,
 	recvRate uint64,
 ) uint64 {
-	rtt = max(rtt, 0)
-
-	bound := float64(config.QBOUND) / float64(rtt+config.FeedbackDelta+config.DFILT)
+	bound := float64(config.qboundMicros) / float64(rttMicros+config.feedbackDeltaMicros+config.dfiltMicros)
 	rampUpFactor := min(config.MaxRampUpFactor, bound)
 
 	incrRecvRate := (1 + rampUpFactor) * float64(recvRate)
@@ -90,18 +86,18 @@ func rampUpRate(
 
 // gradualUpdateRate calculates the reference rate in gradual update mode
 func gradualUpdateRate(
-	conf Config,
+	conf runtimeConfig,
 	prevRefRate uint64,
 	xCurr uint64,
 	xPrev uint64,
-	feedbackDelta time.Duration,
+	feedbackDeltaMicros uint64,
 ) uint64 {
 	if prevRefRate == 0 {
 		prevRefRate = 1 // prevent division by 0
 	}
 
 	// offset to the ideal congestion
-	xIdeal := conf.Priority * float64(durationMicroseconds(conf.RefCongLevel))
+	xIdeal := conf.Priority * float64(conf.refCongLevelMicros)
 
 	if conf.UseDefaultGradualUpdates {
 		xIdeal *= float64(conf.MaxRate) / float64(prevRefRate)
@@ -112,8 +108,8 @@ func gradualUpdateRate(
 	// current congestion signal change
 	xDiff := float64(xCurr) - float64(xPrev)
 
-	tauMicros := float64(durationMicroseconds(conf.Tau))
-	updateIdeal := conf.Kappa * (float64(feedbackDelta) / float64(conf.Tau))
+	tauMicros := float64(conf.tauMicros)
+	updateIdeal := conf.Kappa * (float64(feedbackDeltaMicros) / tauMicros)
 	updateIdeal *= (xOffset / tauMicros) * float64(prevRefRate)
 
 	updateCurrent := conf.Kappa * conf.Eta * (xDiff / tauMicros) * float64(prevRefRate)

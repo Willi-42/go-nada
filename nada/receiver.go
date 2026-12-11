@@ -17,21 +17,20 @@ type Receiver struct {
 
 	staticOffset uint64
 
-	config   *Config
+	config   *runtimeConfig
 	logWin   *windows.LogWindow
 	delayWin *windows.DelayWindow // used to filter delay samples
 	mtx      sync.Mutex
 }
 
 func NewReceiver(config Config) Receiver {
-	configPopulated := populateConfig(&config)
-	logWinSize := durationMicroseconds(configPopulated.LogWin)
+	resolved := resolveConfig(config)
 
 	return Receiver{
 		baseDelay:    math.MaxUint64, // set to infinity
-		config:       configPopulated,
-		logWin:       windows.NewLogWindow(logWinSize, 8), // TODO: add to config
-		delayWin:     windows.NewDelayWindow(15),          // TODO: add to config
+		config:       &resolved,
+		logWin:       windows.NewLogWindow(resolved.logWinMicros, resolved.lossIntervalWin),
+		delayWin:     windows.NewDelayWindow(resolved.delayWin),
 		lastArraival: 0,
 	}
 }
@@ -83,7 +82,7 @@ func (r *Receiver) PacketArrived(
 	}
 
 	rawQueueDelay := oneWayDelay - r.baseDelay
-	queueBuildup := rawQueueDelay >= durationMicroseconds(r.config.QEPS)
+	queueBuildup := rawQueueDelay >= r.config.qepsMicros
 
 	// update logwin
 	r.logWin.NewMediaPacketRecieved(packetNumber, recvTs, packetSizeBit, marked, queueBuildup)
@@ -93,7 +92,7 @@ func (r *Receiver) PacketArrived(
 	// TODO: this might overflow
 	recvBitsSeconds := r.logWin.ReceivedBits() * 1000000 // to convert micro seconds to seconds
 
-	r.recvRate = recvBitsSeconds / durationMicroseconds(r.config.LogWin)
+	r.recvRate = recvBitsSeconds / r.config.logWinMicros
 }
 
 func (r *Receiver) addNewDelay(newDelay uint64) {
@@ -101,7 +100,7 @@ func (r *Receiver) addNewDelay(newDelay uint64) {
 	r.delayWin.AddSample(newDelay)
 	minDelay := r.delayWin.MinDelay()
 
-	r.qDelay = SmoothDelaySamples(*r.config, minDelay, r.qDelay)
+	r.qDelay = smoothDelaySamples(*r.config, minDelay, r.qDelay)
 }
 
 // GenerateFeedback for loss detection at sender.
@@ -123,5 +122,5 @@ func (r *Receiver) GenerateFeedback() (feedback Feedback) {
 
 func (r *Receiver) updateRecvRate() {
 	recvBitsSeconds := r.logWin.ReceivedBits() * 1_000_000
-	r.recvRate = recvBitsSeconds / durationMicroseconds(r.config.LogWin)
+	r.recvRate = recvBitsSeconds / r.config.logWinMicros
 }

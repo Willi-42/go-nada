@@ -18,18 +18,17 @@ type Sender struct {
 
 	mtx sync.Mutex
 
-	config *Config
+	config *runtimeConfig
 	logWin *windows.LogWindow
 }
 
 func NewSender(config Config) Sender {
-	configPopulated := populateConfig(&config)
-	logWinSize := durationMicroseconds(configPopulated.LogWin)
+	resolved := resolveConfig(config)
 
 	return Sender{
-		prevRate: configPopulated.StartRate,
-		config:   configPopulated,
-		logWin:   windows.NewLogWindow(logWinSize, 8), // TODO: add to config
+		prevRate: resolved.StartRate,
+		config:   &resolved,
+		logWin:   windows.NewLogWindow(resolved.logWinMicros, resolved.lossIntervalWin),
 	}
 }
 
@@ -75,11 +74,11 @@ func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate u
 	s.logWin.UpdateStats(currTime)
 
 	// default feedback interval
-	delta := s.config.FeedbackDelta
+	deltaMicros := s.config.feedbackDeltaMicros
 
 	// skip for first feedback
 	if s.lastReport != 0 {
-		delta = time.Duration(currTime-s.lastReport) * time.Microsecond
+		deltaMicros = currTime - s.lastReport
 	}
 
 	// update congestion values
@@ -96,11 +95,12 @@ func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate u
 	xCurr := aggregateCng(*s.config, updatedDelay, s.markingRatio, s.lossRatio)
 
 	// calc new rate
+	rttMicros := uint64(max(rtt, 0).Microseconds())
 	if lostPackets == 0 && !feedback.QueueBuildup {
 		// RampUp
-		newRate = rampUpRate(*s.config, rtt, s.prevRate, feedback.RecvRate)
+		newRate = rampUpRate(*s.config, rttMicros, s.prevRate, feedback.RecvRate)
 	} else {
-		newRate = gradualUpdateRate(*s.config, s.prevRate, xCurr, s.xPerv, delta)
+		newRate = gradualUpdateRate(*s.config, s.prevRate, xCurr, s.xPerv, deltaMicros)
 	}
 
 	// clip rate within minimum rate and maximum rate
@@ -110,7 +110,7 @@ func (s *Sender) FeedbackReport(feedback Feedback, rtt time.Duration) (newRate u
 	s.prevRate = newRate
 	s.xPerv = xCurr
 	s.lastReport = currTime
-	s.lastRTT = uint64(max(rtt, 0).Microseconds())
+	s.lastRTT = rttMicros
 
 	return newRate
 }

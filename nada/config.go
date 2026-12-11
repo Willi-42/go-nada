@@ -12,6 +12,8 @@ const (
 	TAU                        = 500 * time.Millisecond
 	DELTA                      = 100 * time.Millisecond
 	LOGWIN                     = 500 * time.Millisecond
+	LOSSINTERVALWIN    uint    = 8
+	DELAYWIN           uint    = 15
 	QEPS                       = 10 * time.Millisecond
 	DFILT                      = 120 * time.Millisecond
 	GAMMA_MAX          float64 = 0.1
@@ -38,6 +40,8 @@ type Config struct {
 	Tau                    time.Duration // Upper bound of RTT in gradual rate update calculation
 	FeedbackDelta          time.Duration // Target feedback interval
 	LogWin                 time.Duration // Observation window in time for calculating packet summary statistics at receiver
+	LossIntervalWin        uint          // Number of loss intervals used to calculate the average loss interval
+	DelayWin               uint          // Number of per-packet delay samples used by the minimum delay filter
 	QEPS                   time.Duration // Threshold for determining queuing delay buildup at receiver
 	DFILT                  time.Duration // Bound on filtering delay for RampUp Mode
 	MaxRampUpFactor        float64       // GAMMA_MAX: Upper bound on rate increase ratio for accelerated ramp up
@@ -57,84 +61,95 @@ type Config struct {
 	UseDefaultGradualUpdates bool // Use default gradual update mode that depends on MaxRate
 }
 
-func populateConfig(c *Config) *Config {
-	if c.Priority == 0.0 {
-		c.Priority = PRIO
-	}
+type runtimeConfig struct {
+	Config
 
-	c.MinRate = setDefaultInt(c.MinRate, RMIN)
-	c.MaxRate = setDefaultInt(c.MaxRate, RMAX)
-	c.StartRate = setDefaultInt(c.StartRate, RMIN)
-	c.RefCongLevel = setDefaultDuration(c.RefCongLevel, XREF)
-	c.Kappa = setDefaultFloat(c.Kappa, KAPPA)
-	c.Eta = setDefaultFloat(c.Eta, ETA)
-	c.Tau = setDefaultDuration(c.Tau, TAU)
-	c.FeedbackDelta = setDefaultDuration(c.FeedbackDelta, DELTA)
-	c.LogWin = setDefaultDuration(c.LogWin, LOGWIN)
-	c.QEPS = setDefaultDuration(c.QEPS, QEPS)
-	c.DFILT = setDefaultDuration(c.DFILT, DFILT)
-	c.MaxRampUpFactor = setDefaultFloat(c.MaxRampUpFactor, GAMMA_MAX)
-	c.MaxGradualUpdateFactor = setDefaultFloat(c.MaxGradualUpdateFactor, GRAD_UPDATE_FACTOR)
-	c.QBOUND = setDefaultDuration(c.QBOUND, QBOUND)
-	c.MULTILOSS = setDefaultFloat(c.MULTILOSS, MULTILOSS)
-	c.QTH = setDefaultDuration(c.QTH, QTH)
-	c.LAMBDA = setDefaultFloat(c.LAMBDA, LAMBDA)
-	c.PLRREF = setDefaultFloat(c.PLRREF, PLRREF)
-	c.PMRREF = setDefaultFloat(c.PMRREF, PMRREF)
-	c.DLOSS = setDefaultDuration(c.DLOSS, DLOSS)
-	c.DMARK = setDefaultDuration(c.DMARK, DMARK)
-	c.ALPHA = setDefaultFloat(c.ALPHA, ALPHA)
+	refCongLevelMicros  uint64
+	tauMicros           uint64
+	feedbackDeltaMicros uint64
+	logWinMicros        uint64
+	qepsMicros          uint64
+	dfiltMicros         uint64
+	qboundMicros        uint64
+	qthMicros           uint64
+	dlossMicros         uint64
+	dmarkMicros         uint64
+	lossIntervalWin     int
+	delayWin            int
+}
 
-	for _, value := range []time.Duration{
-		c.RefCongLevel,
-		c.Tau,
-		c.FeedbackDelta,
-		c.LogWin,
-		c.QEPS,
-		c.DFILT,
-		c.QBOUND,
-		c.QTH,
-		c.DLOSS,
-		c.DMARK,
-	} {
-		durationMicroseconds(value)
-	}
+func resolveConfig(conf Config) runtimeConfig {
+	conf.Priority = defaultIfZero(conf.Priority, PRIO)
+	conf.MinRate = defaultIfZero(conf.MinRate, RMIN)
+	conf.MaxRate = defaultIfZero(conf.MaxRate, RMAX)
+	conf.StartRate = defaultIfZero(conf.StartRate, RMIN)
+	conf.Kappa = defaultIfZero(conf.Kappa, KAPPA)
+	conf.Eta = defaultIfZero(conf.Eta, ETA)
+	conf.LossIntervalWin = defaultIfZero(conf.LossIntervalWin, LOSSINTERVALWIN)
+	conf.DelayWin = defaultIfZero(conf.DelayWin, DELAYWIN)
+	conf.MaxRampUpFactor = defaultIfZero(conf.MaxRampUpFactor, GAMMA_MAX)
+	conf.MaxGradualUpdateFactor = defaultIfZero(conf.MaxGradualUpdateFactor, GRAD_UPDATE_FACTOR)
+	conf.MULTILOSS = defaultIfZero(conf.MULTILOSS, MULTILOSS)
+	conf.LAMBDA = defaultIfZero(conf.LAMBDA, LAMBDA)
+	conf.PLRREF = defaultIfZero(conf.PLRREF, PLRREF)
+	conf.PMRREF = defaultIfZero(conf.PMRREF, PMRREF)
+	conf.ALPHA = defaultIfZero(conf.ALPHA, ALPHA)
+
+	refCongLevelMicros := resolveDuration(&conf.RefCongLevel, XREF)
+	tauMicros := resolveDuration(&conf.Tau, TAU)
+	feedbackDeltaMicros := resolveDuration(&conf.FeedbackDelta, DELTA)
+	logWinMicros := resolveDuration(&conf.LogWin, LOGWIN)
+	qepsMicros := resolveDuration(&conf.QEPS, QEPS)
+	dfiltMicros := resolveDuration(&conf.DFILT, DFILT)
+	qboundMicros := resolveDuration(&conf.QBOUND, QBOUND)
+	qthMicros := resolveDuration(&conf.QTH, QTH)
+	dlossMicros := resolveDuration(&conf.DLOSS, DLOSS)
+	dmarkMicros := resolveDuration(&conf.DMARK, DMARK)
 
 	// UseDefaultGradualUpdates, DeactivateQDelayWrapping & SmoothDelaySamples are false if not given == default
 
-	return c
-}
-
-func setDefaultDuration(value, defaultValue time.Duration) time.Duration {
-	if value == 0 {
-		return defaultValue
+	return runtimeConfig{
+		Config:              conf,
+		refCongLevelMicros:  refCongLevelMicros,
+		tauMicros:           tauMicros,
+		feedbackDeltaMicros: feedbackDeltaMicros,
+		logWinMicros:        logWinMicros,
+		qepsMicros:          qepsMicros,
+		dfiltMicros:         dfiltMicros,
+		qboundMicros:        qboundMicros,
+		qthMicros:           qthMicros,
+		dlossMicros:         dlossMicros,
+		dmarkMicros:         dmarkMicros,
+		lossIntervalWin:     windowSize(conf.LossIntervalWin),
+		delayWin:            windowSize(conf.DelayWin),
 	}
-	return value
 }
 
-func durationMicroseconds(value time.Duration) uint64 {
-	if value < 0 {
+func resolveDuration(value *time.Duration, defaultValue time.Duration) uint64 {
+	*value = defaultIfZero(*value, defaultValue)
+	if *value < 0 {
 		panic("nada: time configuration cannot be negative")
 	}
+
 	micros := value.Microseconds()
-	if value > 0 && micros == 0 {
+	if *value > 0 && micros == 0 {
 		panic("nada: time configuration must be at least one microsecond")
 	}
 	return uint64(micros)
 }
 
-func setDefaultInt(value, defaultValue uint64) uint64 {
-	if value == 0 {
-		return defaultValue
+func windowSize(value uint) int {
+	converted := int(value)
+	if converted <= 0 || uint(converted) != value {
+		panic("nada: window size exceeds supported range")
 	}
-
-	return value
+	return converted
 }
 
-func setDefaultFloat(value, defaultValue float64) float64 {
-	if value == 0.0 {
+func defaultIfZero[T comparable](value, defaultValue T) T {
+	var zero T
+	if value == zero {
 		return defaultValue
 	}
-
 	return value
 }
