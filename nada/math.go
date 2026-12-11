@@ -2,6 +2,7 @@ package nada
 
 import (
 	"math"
+	"time"
 
 	"github.com/Willi-42/go-nada/nada/windows"
 )
@@ -18,8 +19,8 @@ func smoothedRatio(conf Config, currentCnt uint64, totoalCnt uint64, prevRatio f
 
 // aggregateCng calculates the aggregated congestion signal (x_curr)
 func aggregateCng(conf Config, d_tilde uint64, p_mark, p_loss float64) uint64 {
-	dmark := float64(conf.DMARK) * math.Pow(p_mark/conf.PMRREF, 2)
-	dloss := float64(conf.DLOSS) * math.Pow(p_loss/conf.PLRREF, 2)
+	dmark := float64(durationMicroseconds(conf.DMARK)) * math.Pow(p_mark/conf.PMRREF, 2)
+	dloss := float64(durationMicroseconds(conf.DLOSS)) * math.Pow(p_loss/conf.PLRREF, 2)
 
 	// max penalty caused by losses/marks
 	dloss = min(dloss, 100000)
@@ -30,8 +31,9 @@ func aggregateCng(conf Config, d_tilde uint64, p_mark, p_loss float64) uint64 {
 
 // nonLinWrappingQDelay calculates the non linear wrapping (d_tilde) of the queueing delay (d_queue)
 func nonLinWrappingQDelay(conf Config, qDelay uint64) uint64 {
-	exponent := -conf.LAMBDA * (float64(qDelay-conf.QTH) / float64(conf.QTH))
-	return uint64(float64(conf.QTH) * math.Exp(exponent))
+	qth := durationMicroseconds(conf.QTH)
+	exponent := -conf.LAMBDA * (float64(qDelay-qth) / float64(qth))
+	return uint64(float64(qth) * math.Exp(exponent))
 }
 
 func wrapQDelay(conf Config, qDelay uint64, logWin *windows.LogWindow) uint64 {
@@ -52,7 +54,7 @@ func wrapQDelay(conf Config, qDelay uint64, logWin *windows.LogWindow) uint64 {
 
 	packetsSinceLoss, gotLoss := logWin.PacketsSinceLoss()
 
-	if gotLoss && packetsSinceLoss <= lossExpirationWindow && qDelay >= conf.QTH {
+	if gotLoss && packetsSinceLoss <= lossExpirationWindow && qDelay >= durationMicroseconds(conf.QTH) {
 		updatedDelay = nonLinWrappingQDelay(conf, qDelay)
 	}
 
@@ -72,10 +74,11 @@ func SmoothDelaySamples(conf Config, newDelay, oldDelay uint64) uint64 {
 // rampUpRate calculates the reference rate in rampUp mode
 func rampUpRate(
 	config Config,
-	rtt uint64,
+	rtt time.Duration,
 	prevRefRate uint64,
 	recvRate uint64,
 ) uint64 {
+	rtt = max(rtt, 0)
 
 	bound := float64(config.QBOUND) / float64(rtt+config.FeedbackDelta+config.DFILT)
 	rampUpFactor := min(config.MaxRampUpFactor, bound)
@@ -91,14 +94,14 @@ func gradualUpdateRate(
 	prevRefRate uint64,
 	xCurr uint64,
 	xPrev uint64,
-	feedbackDelta uint64,
+	feedbackDelta time.Duration,
 ) uint64 {
 	if prevRefRate == 0 {
 		prevRefRate = 1 // prevent division by 0
 	}
 
 	// offset to the ideal congestion
-	xIdeal := conf.Priority * float64(conf.RefCongLevel)
+	xIdeal := conf.Priority * float64(durationMicroseconds(conf.RefCongLevel))
 
 	if conf.UseDefaultGradualUpdates {
 		xIdeal *= float64(conf.MaxRate) / float64(prevRefRate)
@@ -109,10 +112,11 @@ func gradualUpdateRate(
 	// current congestion signal change
 	xDiff := float64(xCurr) - float64(xPrev)
 
+	tauMicros := float64(durationMicroseconds(conf.Tau))
 	updateIdeal := conf.Kappa * (float64(feedbackDelta) / float64(conf.Tau))
-	updateIdeal *= (xOffset / float64(conf.Tau)) * float64(prevRefRate)
+	updateIdeal *= (xOffset / tauMicros) * float64(prevRefRate)
 
-	updateCurrent := conf.Kappa * conf.Eta * (xDiff / float64(conf.Tau)) * float64(prevRefRate)
+	updateCurrent := conf.Kappa * conf.Eta * (xDiff / tauMicros) * float64(prevRefRate)
 
 	totalChange := -updateIdeal - updateCurrent
 

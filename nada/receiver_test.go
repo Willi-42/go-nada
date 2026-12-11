@@ -26,7 +26,7 @@ var _ = Describe("Loss Intervall", func() {
 
 			Expect(receiver.baseDelay).To(Equal(uint64(30_000)))
 			Expect(receiver.qDelay).To(Equal(uint64(20_000)))
-			Expect(receiver.recvRate).To(Equal(uint64(8000 * 10 * 1_000_000 / receiver.config.LogWin)))
+			Expect(receiver.recvRate).To(Equal(uint64(8000 * 10 * 1_000_000 / durationMicroseconds(receiver.config.LogWin))))
 
 			// add outdated packet with higher delay
 			addPacket(&receiver, 11, 20, 90)
@@ -37,14 +37,14 @@ var _ = Describe("Loss Intervall", func() {
 			Expect(receiver.qDelay).To(Equal(uint64(20_000)))
 
 			// outdated packet should be counted in rate
-			Expect(receiver.recvRate).To(Equal(uint64(8000 * 11 * 1_000_000 / receiver.config.LogWin)))
+			Expect(receiver.recvRate).To(Equal(uint64(8000 * 11 * 1_000_000 / durationMicroseconds(receiver.config.LogWin))))
 
 			// add outdated packet with lower delay
 			addPacket(&receiver, 12, 25, 20)
 
 			// use outdated packet for base delay
 			Expect(receiver.baseDelay).To(Equal(uint64(20_000)))
-			Expect(receiver.recvRate).To(Equal(uint64(8000 * 12 * 1_000_000 / receiver.config.LogWin)))
+			Expect(receiver.recvRate).To(Equal(uint64(8000 * 12 * 1_000_000 / durationMicroseconds(receiver.config.LogWin))))
 
 			// ignore for qdelay; but have newer base delay
 			Expect(receiver.qDelay).To(Equal(uint64(20_000))) // still 20ms; because of min filter
@@ -61,7 +61,7 @@ var _ = Describe("Loss Intervall", func() {
 
 		Context("RFC behavior", func() {
 			It("uses raw delay samples for queue buildup", func() {
-				receiver := NewReceiver(Config{QEPS: 10})
+				receiver := NewReceiver(Config{QEPS: 10 * time.Millisecond})
 				receiver.baseDelay = 10_000
 
 				now := time.Now()
@@ -73,7 +73,7 @@ var _ = Describe("Loss Intervall", func() {
 			})
 
 			It("expires receiver statistics when feedback is generated", func() {
-				receiver := NewReceiver(Config{LogWin: 100})
+				receiver := NewReceiver(Config{LogWin: 100 * time.Millisecond})
 				receiver.PacketArrived(
 					1,
 					time.Now().Add(-time.Second),
@@ -94,7 +94,7 @@ var _ = Describe("Loss Intervall", func() {
 			})
 
 			It("expires sender statistics when loss is registered or feedback is generated", func() {
-				sender := NewSender(Config{LogWin: 100})
+				sender := NewSender(Config{LogWin: 100 * time.Millisecond})
 				old := uint64(time.Now().Add(-time.Second).UnixMicro())
 
 				sender.PacketDelivered(1, old, 1_000, false)
@@ -127,6 +127,26 @@ var _ = Describe("Loss Intervall", func() {
 				wg.Wait()
 
 				Expect(receiver.GenerateFeedback().RecvRate).To(BeNumerically(">=", 0))
+			})
+
+			It("keeps explicitly configured duration units", func() {
+				conf := populateConfig(&Config{
+					FeedbackDelta: 20 * time.Millisecond,
+					RefCongLevel:  15 * time.Millisecond,
+				})
+
+				Expect(conf.FeedbackDelta).To(Equal(20 * time.Millisecond))
+				Expect(conf.RefCongLevel).To(Equal(15 * time.Millisecond))
+				Expect(durationMicroseconds(conf.FeedbackDelta)).To(Equal(uint64(20_000)))
+			})
+
+			It("rejects invalid time configuration", func() {
+				Expect(func() {
+					NewSender(Config{FeedbackDelta: -time.Millisecond})
+				}).To(Panic())
+				Expect(func() {
+					NewSender(Config{LogWin: time.Nanosecond})
+				}).To(Panic())
 			})
 		})
 	})

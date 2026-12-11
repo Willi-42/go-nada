@@ -47,6 +47,16 @@ The feedback contains three values. Namely, the current receive rate, the newest
 The feedback is a list of Acknowledgments. This list also contains the NACKs.
 
 ## Tunning Parameters
+Time-based configuration uses `time.Duration`. Specify units explicitly, for example:
+
+```go
+nada.Config{
+    FeedbackDelta: 20 * time.Millisecond,
+    LogWin:        500 * time.Millisecond,
+    RefCongLevel:  10 * time.Millisecond,
+}
+```
+
 The `RefCongLevel` affects the stability of the target rate.
 Default is 10ms. Increasing it can help to achieve a more stable target rate.
 
