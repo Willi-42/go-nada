@@ -26,7 +26,7 @@ var _ = Describe("Loss Intervall", func() {
 
 			Expect(receiver.baseDelay).To(Equal(uint64(30_000)))
 			Expect(receiver.qDelay).To(Equal(uint64(20_000)))
-			Expect(receiver.recvRate).To(Equal(uint64(8000 * 10 * 1_000_000 / durationMicroseconds(receiver.config.LogWin))))
+			Expect(receiver.recvRate).To(Equal(uint64(8000 * 10 * 1_000_000 / receiver.config.logWinMicros)))
 
 			// add outdated packet with higher delay
 			addPacket(&receiver, 11, 20, 90)
@@ -37,14 +37,14 @@ var _ = Describe("Loss Intervall", func() {
 			Expect(receiver.qDelay).To(Equal(uint64(20_000)))
 
 			// outdated packet should be counted in rate
-			Expect(receiver.recvRate).To(Equal(uint64(8000 * 11 * 1_000_000 / durationMicroseconds(receiver.config.LogWin))))
+			Expect(receiver.recvRate).To(Equal(uint64(8000 * 11 * 1_000_000 / receiver.config.logWinMicros)))
 
 			// add outdated packet with lower delay
 			addPacket(&receiver, 12, 25, 20)
 
 			// use outdated packet for base delay
 			Expect(receiver.baseDelay).To(Equal(uint64(20_000)))
-			Expect(receiver.recvRate).To(Equal(uint64(8000 * 12 * 1_000_000 / durationMicroseconds(receiver.config.LogWin))))
+			Expect(receiver.recvRate).To(Equal(uint64(8000 * 12 * 1_000_000 / receiver.config.logWinMicros)))
 
 			// ignore for qdelay; but have newer base delay
 			Expect(receiver.qDelay).To(Equal(uint64(20_000))) // still 20ms; because of min filter
@@ -88,7 +88,7 @@ var _ = Describe("Loss Intervall", func() {
 			})
 
 			It("does not create NaN ratios for an empty interval", func() {
-				ratio := smoothedRatio(*populateConfig(&Config{}), 0, 0, 0.25)
+				ratio := smoothedRatio(resolveConfig(Config{}), 0, 0, 0.25)
 				Expect(ratio).To(Equal(0.25))
 				Expect(math.IsNaN(ratio)).To(BeFalse())
 			})
@@ -130,14 +130,27 @@ var _ = Describe("Loss Intervall", func() {
 			})
 
 			It("keeps explicitly configured duration units", func() {
-				conf := populateConfig(&Config{
+				conf := resolveConfig(Config{
 					FeedbackDelta: 20 * time.Millisecond,
 					RefCongLevel:  15 * time.Millisecond,
 				})
 
 				Expect(conf.FeedbackDelta).To(Equal(20 * time.Millisecond))
 				Expect(conf.RefCongLevel).To(Equal(15 * time.Millisecond))
-				Expect(durationMicroseconds(conf.FeedbackDelta)).To(Equal(uint64(20_000)))
+				Expect(conf.feedbackDeltaMicros).To(Equal(uint64(20_000)))
+			})
+
+			It("configures the sample windows with RFC defaults", func() {
+				defaultReceiver := NewReceiver(Config{})
+				Expect(defaultReceiver.config.LossIntervalWin).To(Equal(uint(8)))
+				Expect(defaultReceiver.config.DelayWin).To(Equal(uint(15)))
+
+				configuredReceiver := NewReceiver(Config{
+					LossIntervalWin: 4,
+					DelayWin:        9,
+				})
+				Expect(configuredReceiver.config.LossIntervalWin).To(Equal(uint(4)))
+				Expect(configuredReceiver.config.DelayWin).To(Equal(uint(9)))
 			})
 
 			It("rejects invalid time configuration", func() {
