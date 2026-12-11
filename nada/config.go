@@ -1,6 +1,9 @@
 package nada
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 const (
 	PRIO               float64 = 1.0
@@ -57,7 +60,6 @@ type Config struct {
 	ALPHA                  float64       // Smoothing factor in exponential smoothing of packet loss and marking ratios
 
 	DeactivateQDelayWrapping bool // do not apply wrapping of qdely
-	SmoothDelaySamples       bool // Smooth delay samples with exponential moving average
 	UseDefaultGradualUpdates bool // Use default gradual update mode that depends on MaxRate
 }
 
@@ -78,7 +80,7 @@ type runtimeConfig struct {
 	delayWin            int
 }
 
-func resolveConfig(conf Config) runtimeConfig {
+func resolveConfig(conf Config) (runtimeConfig, error) {
 	conf.Priority = defaultIfZero(conf.Priority, PRIO)
 	conf.MinRate = defaultIfZero(conf.MinRate, RMIN)
 	conf.MaxRate = defaultIfZero(conf.MaxRate, RMAX)
@@ -95,18 +97,57 @@ func resolveConfig(conf Config) runtimeConfig {
 	conf.PMRREF = defaultIfZero(conf.PMRREF, PMRREF)
 	conf.ALPHA = defaultIfZero(conf.ALPHA, ALPHA)
 
-	refCongLevelMicros := resolveDuration(&conf.RefCongLevel, XREF)
-	tauMicros := resolveDuration(&conf.Tau, TAU)
-	feedbackDeltaMicros := resolveDuration(&conf.FeedbackDelta, DELTA)
-	logWinMicros := resolveDuration(&conf.LogWin, LOGWIN)
-	qepsMicros := resolveDuration(&conf.QEPS, QEPS)
-	dfiltMicros := resolveDuration(&conf.DFILT, DFILT)
-	qboundMicros := resolveDuration(&conf.QBOUND, QBOUND)
-	qthMicros := resolveDuration(&conf.QTH, QTH)
-	dlossMicros := resolveDuration(&conf.DLOSS, DLOSS)
-	dmarkMicros := resolveDuration(&conf.DMARK, DMARK)
+	refCongLevelMicros, err := resolveDuration("RefCongLevel", &conf.RefCongLevel, XREF)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	tauMicros, err := resolveDuration("Tau", &conf.Tau, TAU)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	feedbackDeltaMicros, err := resolveDuration("FeedbackDelta", &conf.FeedbackDelta, DELTA)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	logWinMicros, err := resolveDuration("LogWin", &conf.LogWin, LOGWIN)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	qepsMicros, err := resolveDuration("QEPS", &conf.QEPS, QEPS)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	dfiltMicros, err := resolveDuration("DFILT", &conf.DFILT, DFILT)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	qboundMicros, err := resolveDuration("QBOUND", &conf.QBOUND, QBOUND)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	qthMicros, err := resolveDuration("QTH", &conf.QTH, QTH)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	dlossMicros, err := resolveDuration("DLOSS", &conf.DLOSS, DLOSS)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	dmarkMicros, err := resolveDuration("DMARK", &conf.DMARK, DMARK)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
 
-	// UseDefaultGradualUpdates, DeactivateQDelayWrapping & SmoothDelaySamples are false if not given == default
+	lossIntervalWin, err := windowSize("LossIntervalWin", conf.LossIntervalWin)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	delayWin, err := windowSize("DelayWin", conf.DelayWin)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+
+	// UseDefaultGradualUpdates and DeactivateQDelayWrapping are false if not given == default
 
 	return runtimeConfig{
 		Config:              conf,
@@ -120,30 +161,30 @@ func resolveConfig(conf Config) runtimeConfig {
 		qthMicros:           qthMicros,
 		dlossMicros:         dlossMicros,
 		dmarkMicros:         dmarkMicros,
-		lossIntervalWin:     windowSize(conf.LossIntervalWin),
-		delayWin:            windowSize(conf.DelayWin),
-	}
+		lossIntervalWin:     lossIntervalWin,
+		delayWin:            delayWin,
+	}, nil
 }
 
-func resolveDuration(value *time.Duration, defaultValue time.Duration) uint64 {
+func resolveDuration(name string, value *time.Duration, defaultValue time.Duration) (uint64, error) {
 	*value = defaultIfZero(*value, defaultValue)
 	if *value < 0 {
-		panic("nada: time configuration cannot be negative")
+		return 0, fmt.Errorf("nada: %s cannot be negative", name)
 	}
 
 	micros := value.Microseconds()
 	if *value > 0 && micros == 0 {
-		panic("nada: time configuration must be at least one microsecond")
+		return 0, fmt.Errorf("nada: %s must be at least one microsecond", name)
 	}
-	return uint64(micros)
+	return uint64(micros), nil
 }
 
-func windowSize(value uint) int {
+func windowSize(name string, value uint) (int, error) {
 	converted := int(value)
 	if converted <= 0 || uint(converted) != value {
-		panic("nada: window size exceeds supported range")
+		return 0, fmt.Errorf("nada: %s exceeds supported range", name)
 	}
-	return converted
+	return converted, nil
 }
 
 func defaultIfZero[T comparable](value, defaultValue T) T {

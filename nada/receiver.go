@@ -23,10 +23,16 @@ type Receiver struct {
 	mtx      sync.Mutex
 }
 
-func NewReceiver(config Config) Receiver {
-	resolved := resolveConfig(config)
+func NewReceiver(config Config) (*Receiver, error) {
+	resolved, err := resolveConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return newReceiver(resolved), nil
+}
 
-	return Receiver{
+func newReceiver(resolved runtimeConfig) *Receiver {
+	return &Receiver{
 		baseDelay:    math.MaxUint64, // set to infinity
 		config:       &resolved,
 		logWin:       windows.NewLogWindow(resolved.logWinMicros, resolved.lossIntervalWin),
@@ -88,9 +94,10 @@ func (r *Receiver) PacketArrived(
 	r.logWin.NewMediaPacketRecieved(packetNumber, recvTs, packetSizeBit, marked, queueBuildup)
 	r.logWin.UpdateStats(recvTs)
 
-	// update reciving rate
-	// TODO: this might overflow
-	recvBitsSeconds := r.logWin.ReceivedBits() * 1000000 // to convert micro seconds to seconds
+	// This intermediate uint64 product assumes realistic media rates. It
+	// overflows only above approximately 36.9 Tbps with the default 500 ms
+	// observation window.
+	recvBitsSeconds := r.logWin.ReceivedBits() * 1_000_000
 
 	r.recvRate = recvBitsSeconds / r.config.logWinMicros
 }
@@ -98,9 +105,7 @@ func (r *Receiver) PacketArrived(
 func (r *Receiver) addNewDelay(newDelay uint64) {
 	// filter qdelay with min filter
 	r.delayWin.AddSample(newDelay)
-	minDelay := r.delayWin.MinDelay()
-
-	r.qDelay = smoothDelaySamples(*r.config, minDelay, r.qDelay)
+	r.qDelay = r.delayWin.MinDelay()
 }
 
 // GenerateFeedback for loss detection at sender.
@@ -121,6 +126,7 @@ func (r *Receiver) GenerateFeedback() (feedback Feedback) {
 }
 
 func (r *Receiver) updateRecvRate() {
+	// Keep the same practical rate limit as PacketArrived.
 	recvBitsSeconds := r.logWin.ReceivedBits() * 1_000_000
 	r.recvRate = recvBitsSeconds / r.config.logWinMicros
 }

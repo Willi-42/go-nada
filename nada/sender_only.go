@@ -12,14 +12,16 @@ type SenderOnly struct {
 	mtx      sync.Mutex
 }
 
-func NewSenderOnly(config Config) SenderOnly {
-	receiver := NewReceiver(config)
-	sender := NewSender(config)
-
-	return SenderOnly{
-		sender:   &sender,
-		receiver: &receiver,
+func NewSenderOnly(config Config) (*SenderOnly, error) {
+	resolved, err := resolveConfig(config)
+	if err != nil {
+		return nil, err
 	}
+
+	return &SenderOnly{
+		sender:   newSender(resolved),
+		receiver: newReceiver(resolved),
+	}, nil
 }
 
 func (s *SenderOnly) OnAcks(rtt time.Duration, acks []Acknowledgment) (newRate uint64) {
